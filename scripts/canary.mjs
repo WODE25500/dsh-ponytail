@@ -13,6 +13,18 @@ import { execSync } from 'node:child_process'
 import { mkdirSync, readFileSync, existsSync, rmSync } from 'node:fs'
 import { createRequire } from 'node:module'
 import { dirname, join } from 'node:path'
+
+// Isolate ponytail persistence: the tool writes config.json on level switches.
+// Point XDG_CONFIG_HOME at a scratch dir so the canary never touches the real
+// ~/.config/ponytail (or %APPDATA%) on the machine running it.
+const scratchConfig = join(process.cwd(), '.canary-config')
+rmSync(scratchConfig, { recursive: true, force: true })
+mkdirSync(scratchConfig, { recursive: true })
+process.env.XDG_CONFIG_HOME = scratchConfig
+delete process.env.PONYTAIL_DEFAULT_MODE
+process.on('exit', () => {
+  try { rmSync(scratchConfig, { recursive: true, force: true }) } catch {}
+})
 import { fileURLToPath, pathToFileURL } from 'node:url'
 
 const require = createRequire(import.meta.url)
@@ -142,6 +154,29 @@ apply(ctx4, { mode: 'review' })
 const reviewText = sectionReg4.text({})
 check('review mode injects marker', reviewText.includes('PONYTAIL MODE ACTIVE — level: review'), reviewText.slice(0, 80))
 check('review mode references the skill', reviewText.includes('ponytail-review skill'), reviewText.slice(0, 120))
+
+// ---------------------------------------------------------------------------
+// 6. persistence: switch writes config.json (isolated via XDG_CONFIG_HOME);
+//    review is session-only and is NOT persisted; env overrides file.
+// ---------------------------------------------------------------------------
+console.log('6. persistence (isolated XDG_CONFIG_HOME)')
+const cfgPath = join(scratchConfig, 'ponytail', 'config.json')
+await tools['ponytail'].execute({ mode: 'ultra' }, {})
+check('switch to ultra persisted defaultMode', existsSync(cfgPath) && JSON.parse(readFileSync(cfgPath, 'utf8')).defaultMode === 'ultra')
+await tools['ponytail'].execute({ mode: 'review' }, {})
+check('review not persisted (stays ultra)', existsSync(cfgPath) && JSON.parse(readFileSync(cfgPath, 'utf8')).defaultMode === 'ultra')
+
+// env beats file: with PONYTAIL_DEFAULT_MODE=lite and file=ultra, a fresh
+// apply without explicit config.mode starts at lite.
+process.env.PONYTAIL_DEFAULT_MODE = 'lite'
+const ctx5 = new Context()
+let sectionReg5 = null
+ctx5.tools = { register: () => () => {} }
+ctx5.skills = { register: () => () => {} }
+ctx5.systemPrompt = { section(s) { sectionReg5 = s; return () => {} } }
+ctx5.logger = { info: () => {} }
+apply(ctx5, {})
+check('env PONYTAIL_DEFAULT_MODE wins over file', sectionReg5.text({}).includes('level: lite'), sectionReg5.text({}).slice(0, 60))
 
 console.log(failures === 0 ? '\nALL CHECKS PASSED' : `\n${failures} CHECK(S) FAILED`)
 process.exit(failures === 0 ? 0 : 1)

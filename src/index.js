@@ -18,9 +18,10 @@
 
 import Schema from '@deepseek-ai/schemastery'
 import { defineTool } from '@deepseek-ai/dsh-tools'
-import { readFileSync } from 'node:fs'
+import { readFileSync, writeFileSync, mkdirSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
+import os from 'node:os'
 
 export const name = 'ponytail'
 
@@ -62,6 +63,56 @@ function normalizeSwitchMode(mode) {
   if (typeof mode !== 'string') return null
   const normalized = mode.trim().toLowerCase()
   return VALID_MODES.includes(normalized) ? normalized : null
+}
+
+// ---------------------------------------------------------------------------
+// Persistence — shares state with every other ponytail host:
+//   PONYTAIL_DEFAULT_MODE env (highest) > ~/.config/ponytail/config.json
+//   defaultMode (XDG_CONFIG_HOME / %APPDATA% on Windows) > 'full'.
+// The tool writes the switch back so a resumed dsh session (or another host)
+// sees the same level, matching upstream writeDefaultMode.
+// ---------------------------------------------------------------------------
+
+function getConfigPath() {
+  const base = process.env.XDG_CONFIG_HOME
+    ? join(process.env.XDG_CONFIG_HOME, 'ponytail')
+    : process.platform === 'win32'
+      ? join(process.env.APPDATA || join(os.homedir(), 'AppData', 'Roaming'), 'ponytail')
+      : join(os.homedir(), '.config', 'ponytail')
+  return join(base, 'config.json')
+}
+
+function readDefaultMode() {
+  const envMode = process.env.PONYTAIL_DEFAULT_MODE
+  if (envMode && RUNTIME_MODES.includes(envMode.toLowerCase())) {
+    return envMode.toLowerCase()
+  }
+  try {
+    const config = JSON.parse(readFileSync(getConfigPath(), 'utf8').replace(/^\uFEFF/, ''))
+    if (config.defaultMode && RUNTIME_MODES.includes(String(config.defaultMode).toLowerCase())) {
+      return String(config.defaultMode).toLowerCase()
+    }
+  } catch {
+    // no config file — fall through
+  }
+  return 'full'
+}
+
+function writeDefaultMode(mode) {
+  const normalized = normalizeMode(mode)
+  if (!normalized) return null
+  const configPath = getConfigPath()
+  try {
+    mkdirSync(dirname(configPath), { recursive: true })
+    let config = {}
+    try { config = JSON.parse(readFileSync(configPath, 'utf8').replace(/^\uFEFF/, '')) || {} } catch {}
+    if (typeof config !== 'object' || Array.isArray(config)) config = {}
+    config.defaultMode = normalized
+    writeFileSync(configPath, JSON.stringify(config, null, 2), 'utf8')
+    return normalized
+  } catch {
+    return null // read-only home etc. — mode still applies for this session
+  }
 }
 
 // Strip YAML frontmatter (--- name/description ... ---) from a skill body:
@@ -133,12 +184,16 @@ const SKILLS = [
 // ---------------------------------------------------------------------------
 
 export function apply(ctx, config = {}) {
+  // Initial level: explicit plugin config wins; otherwise the shared ponytail
+  // persistence (PONYTAIL_DEFAULT_MODE env > config.json defaultMode > 'full').
+  const initialMode = normalizeSwitchMode(config.mode) || readDefaultMode()
+
   // 1. Always-on per-turn injection of the active level's ruleset.
   ctx.systemPrompt.section({
     name: 'ponytail',
     order: config.order ?? 120,
     text: () => {
-      const mode = normalizeSwitchMode(config.mode) || 'full'
+      const mode = normalizeSwitchMode(config.mode) || initialMode
       return mode === 'off' ? '' : getPonytailInstructions(mode)
     },
   })
@@ -155,14 +210,18 @@ export function apply(ctx, config = {}) {
       output: { schema: { type: 'string' }, render: (_args, value) => [{ type: 'text', text: value }] },
       async execute(args) {
         const requested = args?.mode
+        const current = () => normalizeSwitchMode(config.mode) || initialMode
         if (requested === undefined || requested === null || requested === '') {
-          return `ponytail: ${normalizeSwitchMode(config.mode) || 'full'}`
+          return `ponytail: ${current()}`
         }
         const next = normalizeSwitchMode(requested)
         if (!next) {
-          return `ponytail: unknown level — use lite, full, ultra, review, or off. Current: ${normalizeSwitchMode(config.mode) || 'full'}`
+          return `ponytail: unknown level — use lite, full, ultra, review, or off. Current: ${current()}`
         }
         config.mode = next
+        // Persist so a resumed session (or another ponytail host) sees the
+        // same level; review is session-only and is NOT persisted (upstream #377).
+        if (next !== 'review') writeDefaultMode(next)
         return `ponytail: ${next}`
       },
     }),
