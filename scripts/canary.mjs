@@ -69,6 +69,9 @@ apply(ctx, { mode: 'full' })
 check('1 tool registered (ponytail)', !!tools['ponytail'])
 check('6 skills registered', skills.length === 6, `got ${skills.length}`)
 check('skill names match', skills.map((s) => s.name).sort().join(',') === 'ponytail,ponytail-audit,ponytail-debt,ponytail-gain,ponytail-help,ponytail-review')
+check('skill content has no frontmatter', skills.every((s) => !/^---/.test(s.content || '')), 'frontmatter leaked into skill content')
+check('skill content non-empty', skills.every((s) => (s.content || '').trim().length > 0))
+check('skill descriptions match upstream (first line)', skills.find((s) => s.name === 'ponytail')?.description?.startsWith('Forces the laziest solution'))
 check('systemPrompt.section registered', !!sectionReg, 'no section registration')
 check('section name=ponytail', sectionReg?.name === 'ponytail')
 
@@ -102,6 +105,10 @@ const switched = await tools['ponytail'].execute({ mode: 'ultra' }, {})
 check('switches to ultra', switched.includes('ultra'), switched)
 const bad = await tools['ponytail'].execute({ mode: 'extreme' }, {})
 check('rejects unknown level', bad.includes('unknown level'), bad.slice(0, 100))
+const rev = await tools['ponytail'].execute({ mode: 'review' }, {})
+check('switches to review (session mode)', rev.includes('review'), rev)
+const off = await tools['ponytail'].execute({ mode: 'off' }, {})
+check('switches to off', off.includes('off'), off)
 
 // ---------------------------------------------------------------------------
 // 5. intensity filtering: ultra keeps its row, review example filtered
@@ -120,6 +127,21 @@ check('ultra mode keeps ultra row', /\|\s*\*\*ultra\*\*\s*\|/.test(ultraText), '
 // survive; the INTENSITY TABLE rows are what get filtered per mode.
 check('ultra mode drops lite table row', !/\|\s*\*\*lite\*\*\s*\|/.test(ultraText), 'lite row leaked into ultra')
 check('ultra mode drops full table row', !/\|\s*\*\*full\*\*\s*\|/.test(ultraText), 'full row leaked into ultra')
+
+// ---------------------------------------------------------------------------
+// 5b. review mode: independent marker, no skill-body injection
+// ---------------------------------------------------------------------------
+console.log('5b. review mode')
+const ctx4 = new Context()
+let sectionReg4 = null
+ctx4.tools = { register: () => () => {} }
+ctx4.skills = { register: () => () => {} }
+ctx4.systemPrompt = { section(s) { sectionReg4 = s; return () => {} } }
+ctx4.logger = { info: () => {} }
+apply(ctx4, { mode: 'review' })
+const reviewText = sectionReg4.text({})
+check('review mode injects marker', reviewText.includes('PONYTAIL MODE ACTIVE — level: review'), reviewText.slice(0, 80))
+check('review mode references the skill', reviewText.includes('ponytail-review skill'), reviewText.slice(0, 120))
 
 console.log(failures === 0 ? '\nALL CHECKS PASSED' : `\n${failures} CHECK(S) FAILED`)
 process.exit(failures === 0 ? 0 : 1)

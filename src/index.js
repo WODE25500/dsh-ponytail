@@ -34,9 +34,9 @@ export const inject = ['tools', 'systemPrompt', 'skills']
 // ---------------------------------------------------------------------------
 
 export const Config = Schema.object({
-  mode: Schema.union(['off', 'lite', 'full', 'ultra'])
+  mode: Schema.union(['off', 'lite', 'full', 'ultra', 'review'])
     .default('full')
-    .description('Ponytail intensity: lite (name the lazier option), full (ladder enforced, default), ultra (YAGNI extremist), off (inject nothing)'),
+    .description('Ponytail intensity: lite (name the lazier option), full (ladder enforced, default), ultra (YAGNI extremist), review (session-only, behavior from the ponytail-review skill), off (inject nothing)'),
   order: Schema.number()
     .default(120)
     .description('System-prompt section order; tool guidance lives at 100-199, keep this inside that band'),
@@ -46,7 +46,11 @@ export const Config = Schema.object({
 // Intensity filtering (mirrors upstream hooks/ponytail-instructions.js)
 // ---------------------------------------------------------------------------
 
+// Runtime levels: off/lite/full/ultra. `review` is a session-only mode valid
+// for switching but never a persisted default (upstream #377).
 const RUNTIME_MODES = ['off', 'lite', 'full', 'ultra']
+const VALID_MODES = ['off', 'lite', 'full', 'ultra', 'review']
+const INDEPENDENT_MODES = new Set(['review'])
 
 function normalizeMode(mode) {
   if (typeof mode !== 'string') return null
@@ -54,9 +58,22 @@ function normalizeMode(mode) {
   return RUNTIME_MODES.includes(normalized) ? normalized : null
 }
 
+function normalizeSwitchMode(mode) {
+  if (typeof mode !== 'string') return null
+  const normalized = mode.trim().toLowerCase()
+  return VALID_MODES.includes(normalized) ? normalized : null
+}
+
+// Strip YAML frontmatter (--- name/description ... ---) from a skill body:
+// dsh's renderSkillContent embeds content verbatim and frontmatter removal is
+// the provider's job, exactly like dsh-skill-filesystem does for disk skills.
+function stripFrontmatter(text) {
+  return String(text || '').replace(/^---[\s\S]*?---\s*/, '')
+}
+
 function filterSkillBodyForMode(body, mode) {
   const effectiveMode = normalizeMode(mode) || 'full'
-  const withoutFrontmatter = String(body || '').replace(/^---[\s\S]*?---\s*/, '')
+  const withoutFrontmatter = stripFrontmatter(body)
   return withoutFrontmatter
     .split(/\r?\n/)
     .filter((line) => {
@@ -84,7 +101,11 @@ function readSkillBody(name) {
 }
 
 function getPonytailInstructions(mode) {
-  const effectiveMode = normalizeMode(mode) || 'full'
+  const configuredMode = normalizeSwitchMode(mode) || 'full'
+  if (INDEPENDENT_MODES.has(configuredMode)) {
+    return `PONYTAIL MODE ACTIVE — level: review. Behavior defined by /ponytail-review skill.`
+  }
+  const effectiveMode = normalizeMode(configuredMode) || 'full'
   const body = readSkillBody('ponytail')
   if (!body) {
     return `PONYTAIL MODE ACTIVE — level: ${effectiveMode}. Apply the ponytail ladder: YAGNI first, reuse what exists, stdlib/native before custom code, one line before fifty; ship the minimum that works.`
@@ -93,16 +114,18 @@ function getPonytailInstructions(mode) {
 }
 
 // ---------------------------------------------------------------------------
-// Skill catalog (frontmatter descriptions, one line each)
+// Skill catalog — descriptions are the upstream SKILL.md frontmatter
+// description (first block); bodies are the SKILL.md files with frontmatter
+// stripped (dsh renders content verbatim).
 // ---------------------------------------------------------------------------
 
 const SKILLS = [
-  { name: 'ponytail', desc: 'Forces the laziest solution that actually works: YAGNI, stdlib first, one line before fifty. Intensity lite/full/ultra. Use on any coding task.' },
-  { name: 'ponytail-review', desc: 'Review the current diff for over-engineering; hand back a delete-list.' },
-  { name: 'ponytail-audit', desc: 'Audit the whole repo for over-engineering, not just the diff.' },
-  { name: 'ponytail-debt', desc: 'Harvest deferred `ponytail:` shortcut comments into a ledger.' },
-  { name: 'ponytail-gain', desc: 'Show the measured impact scoreboard (less code, less cost, more speed).' },
-  { name: 'ponytail-help', desc: 'Quick reference for the ponytail commands and levels.' },
+  { name: 'ponytail', desc: 'Forces the laziest solution that actually works, simplest, shortest, most minimal. Channels a senior dev who has seen everything: question whether the task needs to exist at all (YAGNI), reach for the standard library before custom code, native platform features before dependencies, one line before fifty. Supports intensity levels: lite, full (default), ultra. Use on ANY coding task: writing, adding, refactoring, fixing, reviewing, or designing code, and choosing libraries or dependencies. Also use whenever the user says "ponytail", "be lazy", "lazy mode", "simplest solution", "minimal solution", "yagni", "do less", or "shortest path", or complains about over-engineering, bloat, boilerplate, or unnecessary dependencies. Do NOT use for non-coding requests (general knowledge, prose, translation, summaries, recipes).' },
+  { name: 'ponytail-review', desc: 'Code review focused exclusively on over-engineering. Finds what to delete: reinvented standard library, unneeded dependencies, speculative abstractions, dead flexibility. One line per finding: location, what to cut, what replaces it. Use when the user says "review for over-engineering", "what can we delete", "is this over-engineered", "simplify review", or invokes /ponytail-review. Complements correctness-focused review, this one only hunts complexity.' },
+  { name: 'ponytail-audit', desc: 'Whole-repo audit for over-engineering. Like ponytail-review, but scans the entire codebase instead of a diff: a ranked list of what to delete, simplify, or replace with stdlib/native equivalents. Use when the user says "audit this codebase", "audit for over-engineering", "what can I delete from this repo", "find bloat", "ponytail-audit", or "/ponytail-audit". One-shot report, does not apply fixes.' },
+  { name: 'ponytail-debt', desc: 'Harvest every `ponytail:` comment in the codebase into a debt ledger, so the deliberate shortcuts and deferrals ponytail leaves behind get tracked instead of rotting into "later means never". Use when the user says "ponytail debt", "/ponytail-debt", "what did ponytail defer", "list the shortcuts", "ponytail ledger", or "what did we mark to do later". One-shot report, changes nothing.' },
+  { name: 'ponytail-gain', desc: 'Show ponytail\'s measured impact as a compact scoreboard: less code, less cost, more speed, from the benchmark medians. One-shot display, not a persistent mode, and not a per-repo number. Trigger: /ponytail-gain, "ponytail gain", "what does ponytail save", "show ponytail impact", "ponytail scoreboard".' },
+  { name: 'ponytail-help', desc: 'Quick-reference card for all ponytail modes, skills, and commands. One-shot display, not a persistent mode. Trigger: /ponytail-help, "ponytail help", "what ponytail commands", "how do I use ponytail".' },
 ]
 
 // ---------------------------------------------------------------------------
@@ -115,7 +138,7 @@ export function apply(ctx, config = {}) {
     name: 'ponytail',
     order: config.order ?? 120,
     text: () => {
-      const mode = normalizeMode(config.mode) || 'full'
+      const mode = normalizeSwitchMode(config.mode) || 'full'
       return mode === 'off' ? '' : getPonytailInstructions(mode)
     },
   })
@@ -125,19 +148,19 @@ export function apply(ctx, config = {}) {
     defineTool({
       name: 'ponytail',
       description:
-        'Set Ponytail intensity for this session: lite (build what is asked, name the lazier alternative), full (ladder enforced, default), ultra (YAGNI extremist), off (disable). No argument reports the current level.',
+        'Set Ponytail intensity for this session: lite (build what is asked, name the lazier alternative), full (ladder enforced, default), ultra (YAGNI extremist), review (session-only, behavior from the ponytail-review skill), off (disable). No argument reports the current level.',
       parameters: {
-        mode: { type: 'string', description: 'lite | full | ultra | off (optional; omit to report current)' },
+        mode: { type: 'string', description: 'lite | full | ultra | review | off (optional; omit to report current)' },
       },
       output: { schema: { type: 'string' }, render: (_args, value) => [{ type: 'text', text: value }] },
       async execute(args) {
         const requested = args?.mode
         if (requested === undefined || requested === null || requested === '') {
-          return `ponytail: ${normalizeMode(config.mode) || 'full'}`
+          return `ponytail: ${normalizeSwitchMode(config.mode) || 'full'}`
         }
-        const next = normalizeMode(requested)
+        const next = normalizeSwitchMode(requested)
         if (!next) {
-          return `ponytail: unknown level "${requested}" — use lite, full, ultra, or off. Current: ${normalizeMode(config.mode) || 'full'}`
+          return `ponytail: unknown level — use lite, full, ultra, review, or off. Current: ${normalizeSwitchMode(config.mode) || 'full'}`
         }
         config.mode = next
         return `ponytail: ${next}`
@@ -145,14 +168,14 @@ export function apply(ctx, config = {}) {
     }),
   )
 
-  // 3. Six skills (bodies read from the bundled SKILL.md files).
+  // 3. Six skills (frontmatter-stripped bodies, upstream descriptions).
   for (const s of SKILLS) {
     ctx.skills.register({
       name: s.name,
       description: s.desc,
-      content: readSkillBody(s.name),
+      content: stripFrontmatter(readSkillBody(s.name)),
     })
   }
 
-  ctx.logger?.info?.('[dsh-ponytail] registered 1 tool + 6 skills; mode=' + (normalizeMode(config.mode) || 'full'))
+  ctx.logger?.info?.('[dsh-ponytail] registered 1 tool + 6 skills; mode=' + (normalizeSwitchMode(config.mode) || 'full'))
 }
