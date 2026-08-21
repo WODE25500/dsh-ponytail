@@ -1,6 +1,6 @@
 {
   "name": "dsh-ponytail",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "Ponytail (lazy senior dev mode) for DeepSeek Harness: every-turn injection of the active intensity ruleset, a level-switch tool, and the six ponytail skills. The best code is the code never written.",
   "type": "module",
   "main": "src/index.js",
@@ -29,14 +29,13 @@
     }
   },
   "dependencies": {
+    "@deepseek-ai/dsh-tools": ">=0.1.1-rc.2 <0.2.0",
     "@deepseek-ai/schemastery": "^3.18.1"
   },
   "peerDependencies": {
-    "@deepseek-ai/cordis": "^4.0.1",
-    "@deepseek-ai/dsh-tools": ">=0.1.1-rc.2 <0.2.0"
+    "@deepseek-ai/cordis": "^4.0.1"
   },
   "peerDependenciesMeta": {
-    "@deepseek-ai/cordis": { "optional": true },
-    "@deepseek-ai/dsh-tools": { "optional": true }
+    "@deepseek-ai/cordis": { "optional": true }
   }
 }
