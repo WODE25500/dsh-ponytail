@@ -1,0 +1,3 @@
+﻿node_modules/
+.canary-pack/
+*.tgz
